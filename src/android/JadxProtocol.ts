@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { AnalysisOutputError } from "../domain/analysisErrorCore.js";
 import { parseJsonWithDuplicatePolicy } from "../domain/jsonDuplicateMember.js";
-import { jsonValueSchema, type JsonValue } from "../domain/jsonValue.js";
+import { ownedJsonValueSchema, type JsonValue } from "../domain/jsonValue.js";
 import type { AndroidOperation } from "../domain/android/androidAnalysis.js";
 import {
   androidMethodSelectorSchema,
@@ -92,7 +92,7 @@ const jadxClassPageSchema = z
     limit: count,
     items: z.array(z.string()),
   })
-  .catchall(jsonValueSchema);
+  .catchall(ownedJsonValueSchema);
 export type JadxClassPage = z.infer<typeof jadxClassPageSchema>;
 
 /** Validate a decoded page without dropping observed JSON members such as __proto__. */
@@ -139,18 +139,28 @@ export const jadxExternalReferenceSummarySchema = z.object({
   observed_method_count: count,
   prototypes: z.array(jadxMethodMetadataSchema).min(1),
 });
-export const jadxMethodSchema = z.object({
+const jadxMethodIdentity = {
   class_name: z.string(),
   method_name: z.string(),
   full_name: z.string(),
   overload_index: count,
   overload_count: count,
   dex_descriptor: dexDescriptorSchema,
-  mode: z.enum(["java", "smali"]),
-  fell_back: z.boolean(),
-  markers: z.array(z.string()),
-  body: z.string(),
-});
+};
+export const jadxMethodSchema = z.discriminatedUnion("mode", [
+  z.object({
+    ...jadxMethodIdentity,
+    mode: z.enum(["java", "smali"]),
+    fell_back: z.boolean(),
+    markers: z.array(z.string()),
+    body: z.string(),
+  }),
+  z.strictObject({
+    ...jadxMethodIdentity,
+    mode: z.literal("unavailable"),
+    body_unavailable_reason: z.string().min(1),
+  }),
+]);
 export const jadxXrefsSchema = z.object({
   target: z.string(),
   reference_target: z.literal("external").optional(),
@@ -201,11 +211,11 @@ const toolResponse = z
     content: z.tuple([
       z
         .object({ type: z.literal("text"), text: z.string() })
-        .catchall(jsonValueSchema),
+        .catchall(ownedJsonValueSchema),
     ]),
     isError: z.boolean().exactOptional(),
   })
-  .catchall(jsonValueSchema);
+  .catchall(ownedJsonValueSchema);
 
 /** Parse the upstream text-only envelope, preserving errors at the producing boundary. */
 export const parseJadxEnvelope = (
@@ -226,7 +236,7 @@ export const parseJadxEnvelope = (
 export const parseJadxJson = (
   text: string,
   operation: AndroidOperation,
-): z.infer<typeof jsonValueSchema> => {
+): z.infer<typeof ownedJsonValueSchema> => {
   const decoded = parseJsonWithDuplicatePolicy(text, "reject");
   if (!decoded.ok) {
     if (decoded.duplicate !== undefined)
@@ -241,7 +251,7 @@ export const parseJadxJson = (
     );
   }
   try {
-    return jsonValueSchema.parse(decoded.value);
+    return ownedJsonValueSchema.parse(decoded.value);
   } catch (cause) {
     throw new AnalysisOutputError(
       operation,
